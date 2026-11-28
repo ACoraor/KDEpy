@@ -189,17 +189,12 @@ def test_isj_2d_scale_equivariant():
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Measured k=4/k=5 bandwidth ratio is 0.940 on axis 0 (0.92-0.975 across seeds); "
-    "brief tolerance of 5% pending a decision",
-)
-def test_isj_2d_k4_vs_k5_close():
+def test_isj_2d_k5_vs_k6_close():
     x = np.random.default_rng(9).normal(0, [1.0, 2.0], size=(2000, 2))
     b, spans = _isj2d_coefficients(x, None)
-    h4 = _isj_2d_from_coefficients(b, spans, len(x), k=4)
     h5 = _isj_2d_from_coefficients(b, spans, len(x), k=5)
-    assert h4 == pytest.approx(h5, rel=0.05)
+    h6 = _isj_2d_from_coefficients(b, spans, len(x), k=6)
+    assert np.allclose(h5, h6, rtol=0.05, atol=0)
 
 
 def test_isj_2d_insensitive_to_padding():

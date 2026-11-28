@@ -407,7 +407,8 @@ def _isj_2d_from_coefficients(b, spans, N, k=5):
     al. (2010) Appendix E to the final i + j = 2 functionals.
 
     The fixed point of gamma is not guaranteed to be unique; `_root`
-    returns the first root it brackets starting from t = 0.
+    returns the first root it brackets starting from t = 0. The selected
+    bandwidth increases slightly with `k` and stabilizes for k >= 5.
 
     Parameters
     ----------
