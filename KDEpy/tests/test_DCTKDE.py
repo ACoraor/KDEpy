@@ -5,13 +5,14 @@ Tests for the DCTKDE class.
 """
 
 import itertools
+import time
 
 import numpy as np
 import pytest
 import scipy.stats
 
 import KDEpy
-from KDEpy.DCTKDE import DCTKDE
+from KDEpy.DCTKDE import DCTKDE, _FLAT_KERNEL_PERIODS, _sampled_gaussian_damping
 from KDEpy.FFTKDE import FFTKDE
 from KDEpy.NaiveKDE import NaiveKDE
 from KDEpy.bw_selection import improved_sheather_jones
@@ -172,6 +173,39 @@ def test_unsorted_or_non_equidistant_grid_raises():
     data = np.random.randn(50)
     with pytest.raises(ValueError):
         DCTKDE(bw=1).fit(data).evaluate(np.array([-5.0, -1.0, 0.0, 5.0]))
+
+
+@pytest.mark.parametrize(
+    "grid, data",
+    [
+        (np.array([0.0, 1e-9, 5e-9, 6e-9]), np.array([3e-9])),  # non-equidistant on a tiny scale
+        (np.linspace(-10, 10, 11)[::-1].copy(), np.zeros(1)),  # unsorted (descending)
+        (np.linspace(-10, 10, 11)[[0, 2, 1, 3, 4, 5, 6, 7, 8, 9, 10]], np.zeros(1)),  # unsorted
+    ],
+)
+def test_bad_user_grids_raise(grid, data):
+    with pytest.raises(ValueError):
+        DCTKDE(bw=1).fit(data).evaluate(grid)
+
+
+def test_large_bw_on_small_user_grid_is_flat_and_fast():
+    start = time.perf_counter()
+    y = DCTKDE(bw=1e6).fit([0.0]).evaluate(np.linspace(-1, 1, 10))
+    assert time.perf_counter() - start < 2.0
+    assert np.allclose(y, 0.5, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("n, dx", [(2, 1.0), (10, 0.2), (1025, 0.01)])
+def test_flat_damping_shortcut_matches_folding_at_threshold(n, dx):
+    unit = np.zeros(n)
+    unit[0] = 1.0
+    threshold = _FLAT_KERNEL_PERIODS * 2 * (n - 1) * dx
+    # Just below the threshold the folding is used, and already gives the unit vector
+    below = _sampled_gaussian_damping(n, dx, threshold * (1 - 1e-9))
+    assert np.allclose(below, unit, rtol=0, atol=1e-13)
+    # At and above the threshold the shortcut returns it exactly
+    assert np.array_equal(_sampled_gaussian_damping(n, dx, threshold), unit)
+    assert np.array_equal(_sampled_gaussian_damping(n, dx, 10 * threshold), unit)
 
 
 def test_non_cartesian_grid_raises():

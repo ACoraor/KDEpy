@@ -23,8 +23,15 @@ from KDEpy._cutils import grid_is_sorted
 # reflection at the edges of the grid has a negligible effect on the estimate
 _AUTOGRID_BW_MULTIPLE = 8
 
-# The sampled Gaussian is truncated this many standard deviations from zero
+# The sampled Gaussian is truncated this many standard deviations from zero.
+# exp(-0.5 * 40**2) = exp(-800) underflows to 0 in double precision, so the
+# truncation has no numerical effect
 _GAUSSIAN_TRUNCATION = 40
+
+# When the bandwidth is at least this many periods 2 (n - 1) dx of the folded
+# kernel, the damping factors for k >= 1 are below 1e-34 and the damping is
+# returned as [1, 0, ..., 0] (see _sampled_gaussian_damping)
+_FLAT_KERNEL_PERIODS = 2
 
 
 def _sampled_gaussian_damping(n: int, dx: float, h: float) -> np.ndarray:
@@ -62,6 +69,19 @@ def _sampled_gaussian_damping(n: int, dx: float, h: float) -> np.ndarray:
     1.0
     """
     period = 2 * (n - 1)
+
+    # Bound the work for kernels much wider than the grid. By Poisson
+    # summation, the DFT (over one period P = 2 (n - 1)) of the folded samples
+    # is sum_l exp(-2 pi^2 s^2 (k / P + l)^2) with s = h / dx. For
+    # 1 <= k <= n - 1 we have |k / P + l| >= 1 / P, so with s >= 2 P every
+    # factor for k >= 1 is at most about exp(-8 pi^2) ~ 5e-35 relative to the
+    # k = 0 factor: zero to machine precision. When this shortcut is not taken,
+    # the fold loop below runs at most 2 * (2 * 40 + 1) + 1 = 163 times.
+    if h >= _FLAT_KERNEL_PERIODS * period * dx:
+        damping = np.zeros(n)
+        damping[0] = 1.0
+        return damping
+
     # Number of whole periods needed on each side to cover the truncated kernel
     num_periods = int(np.ceil(_GAUSSIAN_TRUNCATION * h / (dx * period))) + 1
     offsets = np.arange(period, dtype=float)
@@ -369,7 +389,7 @@ class DCTKDE(BaseKDE):
             raise ValueError("The grid must be the cartesian product of its axes.")
         dx = np.array([(coords[-1] - coords[0]) / (len(coords) - 1) for coords in axes])
         for coords, step in zip(axes, dx):
-            if not np.allclose(np.diff(coords), step):
+            if not np.allclose(np.diff(coords), step, rtol=1e-5, atol=0):
                 raise ValueError("The grid must be equidistant.")
 
         # Every data point must be inside the grid (N-D linear binning wraps around)
