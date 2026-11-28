@@ -384,7 +384,9 @@ def _gamma_2d(t, N, b, k=5):
             for i in range(order + 1)
         }
     psi20, psi02, psi11 = psi[(2, 0)], psi[(0, 2)], psi[(1, 1)]
-    gamma_t = (2 * np.pi * N * (psi02 + psi20 + 2 * psi11)) ** (-1 / 3)
+    # NumPy scalar, so that a zero sum gives inf (not ZeroDivisionError) and
+    # the root search treats it like any other failed bracket
+    gamma_t = np.float64(2 * np.pi * N * (psi02 + psi20 + 2 * psi11)) ** (-1 / 3)
     return gamma_t, psi20, psi02, psi11
 
 
@@ -406,9 +408,11 @@ def _isj_2d_from_coefficients(b, spans, N, k=5):
     Solve t = gamma(t), then apply the closed-form diagonal step of Botev et
     al. (2010) Appendix E to the final i + j = 2 functionals.
 
-    The fixed point of gamma is not guaranteed to be unique; `_root`
-    returns the first root it brackets starting from t = 0. The selected
-    bandwidth increases slightly with `k` and stabilizes for k >= 5.
+    The fixed point of gamma is not guaranteed to be unique; this returns
+    the root found by `_root`'s widening bracket search, and with several
+    roots, which one is returned is not guaranteed. The selected bandwidth
+    increases slightly with `k` and stabilizes for k >= 5. If no root is
+    found, a ValueError is raised.
 
     Parameters
     ----------
@@ -434,8 +438,13 @@ def _isj_2d_from_coefficients(b, spans, N, k=5):
     >>> h.shape, bool(np.all(h > 0))
     ((2,), True)
     """
-    t_star = _root(_fixed_point_2d, N, args=(N, b, k))
-    _, psi20, psi02, psi11 = _gamma_2d(t_star, N, b, k)
+    # On degenerate data (e.g. too few points, or points on a lattice) the
+    # fixed-point function divides by zero or overflows while the bracket is
+    # widened; the root search then fails with a ValueError, so these
+    # floating-point warnings are only noise
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        t_star = _root(_fixed_point_2d, N, args=(N, b, k))
+        _, psi20, psi02, psi11 = _gamma_2d(t_star, N, b, k)
     t1, t2 = _diagonal_bandwidths_2d(psi20, psi02, psi11, N)
     return np.sqrt([t1, t2]) * np.asarray(spans, dtype=float)
 

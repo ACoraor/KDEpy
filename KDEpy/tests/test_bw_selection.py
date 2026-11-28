@@ -4,6 +4,7 @@
 Tests for the bandwidth selection.
 """
 
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -245,6 +246,24 @@ def test_isj_2d_single_point_raises():
 def test_isj_2d_wrong_dims_raises():
     with pytest.raises(ValueError, match="2D"):
         improved_sheather_jones_2d(np.random.default_rng(14).standard_normal((10, 3)))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        np.random.default_rng(11).normal(0, [1.0, 3.0], (5, 2)),  # warned before the root search failed
+        np.random.default_rng(10).normal(0, [1.0, 3.0], (5, 2)),  # raised ZeroDivisionError
+        np.array([[i, j] for i in range(5) for j in range(5)], dtype=float).repeat(20, axis=0),  # lattice
+    ],
+)
+def test_isj_2d_failure_raises_value_error_without_warnings(data):
+    with pytest.raises(ValueError):
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            try:
+                improved_sheather_jones_2d(data)
+            finally:
+                assert len(record) == 0, [str(w.message) for w in record]
 
 
 if __name__ == "__main__":
