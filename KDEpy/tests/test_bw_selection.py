@@ -71,6 +71,15 @@ def test_root_rejects_unconverged_brentq_result(monkeypatch):
         improved_sheather_jones(np.random.randn(100, 1))
 
 
+def test_root_raises_when_brentq_converges_to_nonpositive_root(monkeypatch):
+    def fake(*args, **kwargs):
+        return 0.0, SimpleNamespace(converged=True)
+
+    monkeypatch.setattr(bw_selection, "brentq", fake)
+    with pytest.raises(ValueError):
+        improved_sheather_jones(np.random.randn(100, 1))
+
+
 def _isj_or_error(data):
     try:
         return improved_sheather_jones(data.reshape(-1, 1))
@@ -87,7 +96,7 @@ def _hard_inputs():
         cauchy,
         np.repeat([0.0, 1.0, 2.0, 3.0, 4.0], 200),
         np.array([0.0, 1.0, 3.0]),
-        pytest.param(np.full(50, 2.0), marks=pytest.mark.xfail(strict=False, reason="zero range: R = 0")),
+        np.full(50, 2.0),  # zero range: ISJ raises ValueError
     ]
 
 

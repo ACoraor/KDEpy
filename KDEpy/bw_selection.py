@@ -109,15 +109,13 @@ def _root(function, N, args):
         try:
             # Other viable solvers include: [brentq, brenth, ridder, bisect]
             x, res = brentq(function, 0, tol, args=args, full_output=True, disp=False)
-            if not res.converged:
+            if not res.converged or x <= 0:
                 # Treat like a failed bracket: widen the interval and retry
-                raise ValueError("brentq did not converge")
+                raise ValueError("brentq did not converge to a positive root")
             found = 1
         except ValueError:
             x = 0
             tol *= 2.0
-            found = 0
-        if x <= 0:
             found = 0
 
         # If the tolerance grows too large, minimize the function
