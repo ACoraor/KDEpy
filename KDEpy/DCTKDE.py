@@ -8,10 +8,124 @@ import numbers
 from typing import Callable, Optional, Sequence, Union
 
 import numpy as np
+from scipy import fftpack
 
 from KDEpy import bw_selection
 from KDEpy.BaseKDE import BaseKDE
+from KDEpy.binning import linear_binning
 from KDEpy.bw_selection import improved_sheather_jones
+from KDEpy.utils import autogrid, cartesian
+
+# noinspection PyProtectedMember, PyUnresolvedReferences
+from KDEpy._cutils import grid_is_sorted
+
+# The automatic grid extends this many bandwidths beyond the data, so that
+# reflection at the edges of the grid has a negligible effect on the estimate
+_AUTOGRID_BW_MULTIPLE = 8
+
+# The sampled Gaussian is truncated this many standard deviations from zero
+_GAUSSIAN_TRUNCATION = 40
+
+
+def _sampled_gaussian_damping(n: int, dx: float, h: float) -> np.ndarray:
+    """
+    Damping factors that smooth one axis of a DCT-I transformed grid with a
+    sampled Gaussian kernel and reflecting edges.
+
+    The Gaussian pdf with standard deviation `h` is sampled at the offsets
+    ``j * dx``. Every sample is folded onto ``j = 0, ..., n - 1`` with period
+    ``2 (n - 1)`` (the method of images), so that a kernel wider than the
+    grid reflects repeatedly at both edges. The DCT-I of the folded samples,
+    divided by its k = 0 entry, gives the factors. Multiplying the DCT-I of
+    the data by them convolves the data with the normalized sampled kernel.
+
+    Parameters
+    ----------
+    n: int
+        Number of grid points on the axis, at least 2.
+    dx: float
+        Grid spacing.
+    h: float
+        Bandwidth (standard deviation of the Gaussian).
+
+    Returns
+    -------
+    damping
+        Array of length `n`, with ``damping[0] == 1``.
+
+    Examples
+    --------
+    >>> damping = _sampled_gaussian_damping(5, 1.0, 1.0)
+    >>> damping.shape
+    (5,)
+    >>> float(damping[0])
+    1.0
+    """
+    period = 2 * (n - 1)
+    # Number of whole periods needed on each side to cover the truncated kernel
+    num_periods = int(np.ceil(_GAUSSIAN_TRUNCATION * h / (dx * period))) + 1
+    offsets = np.arange(period, dtype=float)
+    folded = np.zeros(period)
+    for q in range(-num_periods, num_periods + 1):
+        z = (offsets + q * period) * dx / h
+        folded += np.exp(-0.5 * z * z)
+    # The folded sequence is even and periodic; its first n entries define it
+    damping = fftpack.dct(folded[:n], type=1)
+    return damping / damping[0]
+
+
+def _neumann_gaussian_smooth(masses: np.ndarray, dx: np.ndarray, bw: np.ndarray) -> np.ndarray:
+    """
+    Smooth binned masses with a product Gaussian kernel and reflecting
+    (Neumann) edges, using the DCT-I.
+
+    Parameters
+    ----------
+    masses: array-like
+        Masses at the nodes of an equidistant grid, shaped like the grid and
+        summing to 1.
+    dx: array-like
+        Grid spacing on every axis.
+    bw: array-like
+        Bandwidth on every axis.
+
+    Returns
+    -------
+    density
+        The density at the nodes, with the same shape as `masses`. Its
+        trapezoid-rule integral equals the total mass.
+
+    Examples
+    --------
+    >>> masses = np.zeros(65)
+    >>> masses[32] = 1.0
+    >>> y = _neumann_gaussian_smooth(masses, np.array([0.25]), np.array([1.0]))
+    >>> trapezoid = 0.25 * (np.sum(y) - 0.5 * (y[0] + y[-1]))
+    >>> bool(np.isclose(trapezoid, 1.0))
+    True
+    """
+    dens = np.array(masses, dtype=float) / np.prod(dx)
+    shape = dens.shape
+
+    # End nodes appear once in the even extension, interior nodes twice
+    for axis in range(dens.ndim):
+        index = [slice(None)] * dens.ndim
+        index[axis] = [0, shape[axis] - 1]
+        dens[tuple(index)] *= 2
+
+    for axis in range(dens.ndim):
+        dens = fftpack.dct(dens, type=1, axis=axis)
+
+    for axis in range(dens.ndim):
+        damping = _sampled_gaussian_damping(shape[axis], dx[axis], bw[axis])
+        broadcast_shape = [1] * dens.ndim
+        broadcast_shape[axis] = shape[axis]
+        dens *= damping.reshape(broadcast_shape)
+
+    for axis in range(dens.ndim):
+        dens = fftpack.dct(dens, type=1, axis=axis) / (2 * (shape[axis] - 1))
+
+    return dens
 
 
 def _dctkde_isj(data: np.ndarray, weights: Optional[np.ndarray] = None) -> Union[float, np.ndarray]:
@@ -104,6 +218,10 @@ class DCTKDE(BaseKDE):
     >>> isinstance(kde, DCTKDE)
     True
     >>> kde = DCTKDE(bw=0.5, bounds=(-5, None)).fit(data)
+    >>> # Evaluate on an automatic grid, or on a supplied equidistant grid
+    >>> x, y = DCTKDE(bw=0.5).fit(data).evaluate(2**10)
+    >>> y = DCTKDE(bw=[0.5, 1.0]).fit(np.random.randn(2**8, 2)).evaluate((64, 64))[1]
+    >>> y = DCTKDE(bw=0.5).fit(data).evaluate(np.linspace(-10, 10, num=2**10))
 
     References
     ----------
@@ -200,10 +318,73 @@ class DCTKDE(BaseKDE):
 
     def evaluate(self, grid_points: Optional[Union[np.ndarray, int, tuple]] = None) -> Union[np.ndarray, tuple]:
         """
-        Evaluate the KDE on equidistant grid points. Not implemented yet.
+        Evaluate on an equidistant grid. The edges of the grid act as
+        reflecting boundaries.
+
+        Parameters
+        ----------
+        grid_points: array-like, int, tuple or None
+            A grid (mesh) to evaluate on. High dimensional grids must have
+            shape (obs, dims) and be the sorted cartesian product of
+            equidistant axes. If an integer is passed, it's the number of grid
+            points on an equidistant grid. If a tuple is passed, it's the
+            number of grid points in each dimension. If None, a grid will be
+            automatically created.
+
+        Returns
+        -------
+        y: array-like
+            If a grid is supplied, `y` is returned. If no grid is supplied,
+            a tuple (`x`, `y`) is returned.
+
+        Examples
+        --------
+        >>> kde = DCTKDE(bw=1).fit([1, 3, 4, 7])
+        >>> x, y = kde.evaluate()  # (1) Auto grid
+        >>> x, y = kde.evaluate(256)  # (2) Auto grid with 256 points
+        >>> x_grid = np.linspace(-10, 25, num=2**10)  # (3) Custom equidistant grid
+        >>> y = kde.evaluate(x_grid)  # Only y is returned
         """
+        # Sets self.grid_points and self._user_supplied_grid
         super().evaluate(grid_points)
-        raise NotImplementedError("DCTKDE.evaluate is not implemented yet.")
+        dims = self.grid_points.shape[1]
+
+        if not self._user_supplied_grid:
+            # Rebuild the automatic grid with more padding, so that reflection
+            # at the edges of the grid is negligible
+            num_points = [len(np.unique(self.grid_points[:, i])) for i in range(dims)]
+            self.grid_points = autogrid(
+                self.data, boundary_abs=_AUTOGRID_BW_MULTIPLE * np.max(self._bw_vec), num_points=num_points
+            )
+
+        if not grid_is_sorted(self.grid_points):
+            raise ValueError("The grid must be sorted.")
+
+        # The grid must be the cartesian product of equidistant axes
+        axes = [np.unique(self.grid_points[:, i]) for i in range(dims)]
+        grid_shape = tuple(len(coords) for coords in axes)
+        if min(grid_shape) < 2:
+            raise ValueError("The grid must have at least two points on every axis.")
+        if len(self.grid_points) != np.prod(grid_shape) or not np.array_equal(self.grid_points, cartesian(axes)):
+            raise ValueError("The grid must be the cartesian product of its axes.")
+        dx = np.array([(coords[-1] - coords[0]) / (len(coords) - 1) for coords in axes])
+        for coords, step in zip(axes, dx):
+            if not np.allclose(np.diff(coords), step):
+                raise ValueError("The grid must be equidistant.")
+
+        # Every data point must be inside the grid (N-D linear binning wraps around)
+        min_grid = np.array([coords[0] for coords in axes])
+        max_grid = np.array([coords[-1] for coords in axes])
+        if not ((min_grid <= self.data.min(axis=0)).all() and (max_grid >= self.data.max(axis=0)).all()):
+            raise ValueError("Every data point must be inside of the grid.")
+
+        masses = linear_binning(self.data, grid_points=self.grid_points, weights=self.weights)
+        masses = np.asarray(masses, dtype=float).reshape(grid_shape)
+        dens = _neumann_gaussian_smooth(masses, dx, self._bw_vec)
+
+        # Clamp round-off negatives
+        dens = np.maximum(dens, 0.0)
+        return self._evalate_return_logic(dens.ravel(), self.grid_points)
 
 
 if __name__ == "__main__":
