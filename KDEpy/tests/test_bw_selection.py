@@ -65,12 +65,12 @@ def _golden():
     normal = rng.standard_normal(1000)
     bimodal = np.concatenate([rng.normal(-3, 1, 500), rng.normal(3, 0.5, 500)])
     expo = rng.exponential(1.0, 1000)
-    # Values recorded with the unmodified `_root`
-    return [(normal, 0.08571777717825935), (bimodal, 0.09272748245179811), (expo, 0.024914196249134973)]
+    # Values recorded after the grid-span scaling and relative-padding fixes
+    return [(normal, 0.2361904240010987), (bimodal, 0.19957571558852272), (expo, 0.05588843700416277)]
 
 
 @pytest.mark.parametrize("data, expected", _golden())
-def test_isj_unchanged_where_it_converged(data, expected):
+def test_isj_regression_values(data, expected):
     assert improved_sheather_jones(data.reshape(-1, 1)) == pytest.approx(expected, rel=1e-12)
 
 
@@ -121,22 +121,25 @@ def test_isj_returns_positive_or_raises_on_hard_inputs(data):
     assert isinstance(result, ValueError) or (np.isfinite(result) and result > 0)
 
 
-_SCALE_REASON = (
-    "ISJ is not scale equivariant: bandwidth = sqrt(t_star) * R uses the data range R, but t_star is in "
-    "units of the grid span R + 2*max(0.5R, 6); the absolute padding makes span/R scale-dependent"
-)
-
-
-@pytest.mark.parametrize(
-    "scale",
-    [
-        pytest.param(1e-3, marks=pytest.mark.xfail(strict=True, reason=_SCALE_REASON)),
-        pytest.param(1e3, marks=pytest.mark.xfail(strict=True, reason=_SCALE_REASON)),
-    ],
-)
+@pytest.mark.parametrize("scale", [1e-4, 1e-3, 1e-2, 1e2, 1e3, 1e4])
 def test_isj_scale_equivariant(scale):
     x = np.random.default_rng(0).standard_normal((1000, 1))
-    assert improved_sheather_jones(scale * x) == pytest.approx(scale * improved_sheather_jones(x), rel=1e-3)
+    assert improved_sheather_jones(scale * x) == pytest.approx(scale * improved_sheather_jones(x), rel=1e-6)
+
+
+@pytest.mark.parametrize("n", [1000, 10000])
+def test_isj_close_to_amise_optimum_on_normal_data(n):
+    x = np.random.default_rng(0).standard_normal((n, 1))
+    assert improved_sheather_jones(x) == pytest.approx((4 / 3) ** 0.2 * n**-0.2, rel=0.1)
+
+
+def test_isj_marginal_constant_among_positive_weights_raises():
+    x = np.random.default_rng(1).standard_normal((50, 2))
+    x[1:, 1] = 2.0  # axis 1 is constant except for row 0, which has zero weight
+    weights = np.ones(50)
+    weights[0] = 0.0
+    with pytest.raises(ValueError, match="axis 1"):
+        isj_marginal(x, weights)
 
 
 def test_diagonal_bandwidths_match_numerical_amise_minimum():

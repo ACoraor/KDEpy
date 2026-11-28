@@ -161,13 +161,19 @@ def improved_sheather_jones(data, weights=None):
         data = data[weights > 0]
         weights = weights[weights > 0]
 
-    # Setting `percentile` higher decreases the chance of overflow
-    xmesh = autogrid(data, boundary_abs=6, num_points=n, boundary_rel=0.5)
+    if data.size == 0 or np.ptp(data) == 0:
+        raise ValueError("ISJ needs data with a nonzero range.")
+
+    # The padding is relative to the data range only, so that the selected
+    # bandwidth scales exactly with the data (an absolute padding makes small-
+    # valued data land on a grid that is too coarse).
+    xmesh = autogrid(data, boundary_abs=0, num_points=n, boundary_rel=0.5)
     data = data.ravel()
     xmesh = xmesh.ravel()
 
-    # Create an equidistant grid
-    R = np.max(data) - np.min(data)
+    # The fixed point t_star is computed on the unit interval spanned by the
+    # grid, so it is scaled back by the grid span (not the data range).
+    R = xmesh[-1] - xmesh[0]
     # dx = R / (n - 1)
     data = data.ravel()
     N = len(np.unique(data))
@@ -523,7 +529,8 @@ def isj_marginal(data, weights=None):
     data = np.asarray(data, dtype=float)
     if data.ndim != 2:
         raise ValueError("isj_marginal requires data of shape (obs, dims).")
-    for axis, data_range in enumerate(np.ptp(data, axis=0)):
+    used = data if weights is None else data[np.asarray(weights).ravel() > 0]
+    for axis, data_range in enumerate(np.ptp(used, axis=0)):
         if data_range == 0:
             raise ValueError("isj_marginal needs a nonzero data range on every axis; axis {} is constant.".format(axis))
     return np.array([improved_sheather_jones(data[:, [i]], weights) for i in range(data.shape[1])])
