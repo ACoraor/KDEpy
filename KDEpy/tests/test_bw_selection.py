@@ -21,6 +21,7 @@ from KDEpy.bw_selection import (
     _psi_hat_2d,
     improved_sheather_jones,
     improved_sheather_jones_2d,
+    isj_marginal,
 )
 
 
@@ -269,3 +270,9 @@ def test_isj_2d_failure_raises_value_error_without_warnings(data):
 if __name__ == "__main__":
     # --durations=10  <- May be used to show potentially slow tests
     pytest.main(args=[__file__, "--doctest-modules", "-v", "--durations=15"])
+
+
+def test_isj_marginal_equals_per_column_isj():
+    x = np.random.default_rng(9).standard_normal((800, 3))
+    expected = [improved_sheather_jones(x[:, [i]]) for i in range(3)]
+    assert np.allclose(isj_marginal(x), expected, rtol=0)

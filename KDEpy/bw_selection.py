@@ -496,6 +496,36 @@ def improved_sheather_jones_2d(data, weights=None):
     return _isj_2d_from_coefficients(b, spans, N)
 
 
+def isj_marginal(data, weights=None):
+    """
+    Marginal Improved Sheather Jones bandwidth selection: the one-dimensional
+    ISJ of Botev et al. (2010), applied to every column separately. This
+    works for any number of dimensions.
+
+    Parameters
+    ----------
+    data: array-like
+        The data points, shape (obs, dims).
+    weights: array-like, optional
+        One weight per data point, shape (obs,).
+
+    Returns
+    -------
+    np.ndarray
+        Bandwidths (standard deviations) per axis in data units, shape (dims,).
+
+    Examples
+    --------
+    >>> x = np.random.default_rng(0).normal(0, [1.0, 3.0, 2.0], size=(1000, 3))
+    >>> isj_marginal(x).shape
+    (3,)
+    """
+    data = np.asarray(data, dtype=float)
+    if data.ndim != 2:
+        raise ValueError("isj_marginal requires data of shape (obs, dims).")
+    return np.array([improved_sheather_jones(data[:, [i]], weights) for i in range(data.shape[1])])
+
+
 def scotts_rule(data, weights=None):
     """
     Scotts rule.

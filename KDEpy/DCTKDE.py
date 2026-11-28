@@ -13,7 +13,7 @@ from scipy import fftpack
 from KDEpy import bw_selection
 from KDEpy.BaseKDE import BaseKDE
 from KDEpy.binning import linear_binning
-from KDEpy.bw_selection import improved_sheather_jones, improved_sheather_jones_2d
+from KDEpy.bw_selection import improved_sheather_jones, improved_sheather_jones_2d, isj_marginal
 from KDEpy.utils import cartesian
 
 # noinspection PyProtectedMember, PyUnresolvedReferences
@@ -183,7 +183,10 @@ def _dctkde_isj(data: np.ndarray, weights: Optional[np.ndarray] = None) -> Union
         return improved_sheather_jones(data, weights)
     if data.ndim == 2 and data.shape[1] == 2:
         return improved_sheather_jones_2d(data, weights)
-    raise ValueError("ISJ bandwidth selection in DCTKDE is only available for one- and two-dimensional data.")
+    raise ValueError(
+        "ISJ bandwidth selection in DCTKDE is only available for one- and two-dimensional data. "
+        'For more dimensions use bw="ISJ-marginal".'
+    )
 
 
 def _normalize_axis_bounds(spec, axis: int) -> tuple:
@@ -279,7 +282,8 @@ class DCTKDE(BaseKDE):
         is the standard deviation of the kernel on every axis. If a sequence
         of length `dims` is passed, it holds one bandwidth per axis. If a
         string is passed, it is the bandwidth selection method, see
-        cls._bw_methods.keys() for choices.
+        cls._bw_methods.keys() for choices. ``'ISJ'`` handles 1D and 2D data;
+        ``'ISJ-marginal'`` applies 1D ISJ per axis and works in any dimension.
     bounds : None, tuple or sequence, optional
         Known support limits. For one dimension, a pair ``(lo, hi)`` where
         either side may be None (open). For several dimensions, a sequence of
@@ -308,7 +312,7 @@ class DCTKDE(BaseKDE):
 
     """
 
-    _bw_methods = {**bw_selection._bw_methods, "ISJ": _dctkde_isj}
+    _bw_methods = {**bw_selection._bw_methods, "ISJ": _dctkde_isj, "ISJ-marginal": isj_marginal}
 
     def __init__(
         self,

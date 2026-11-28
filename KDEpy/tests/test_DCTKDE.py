@@ -303,3 +303,14 @@ def test_user_grid_must_end_at_bounds():
     # A grid ending exactly at the bounds is accepted
     y = DCTKDE(bw=0.1, bounds=(0, 1)).fit(data).evaluate(np.linspace(0, 1, 256))
     assert y.shape == (256,)
+
+
+def test_dctkde_isj_marginal_3d_runs():
+    x = np.random.default_rng(10).standard_normal((800, 3))
+    grid, y = DCTKDE(bw="ISJ-marginal").fit(x).evaluate((32, 32, 32))
+    assert np.all(np.isfinite(y))
+
+
+def test_dctkde_isj_on_3d_points_to_marginal():
+    with pytest.raises(ValueError, match="ISJ-marginal"):
+        DCTKDE(bw="ISJ").fit(np.random.randn(100, 3))
