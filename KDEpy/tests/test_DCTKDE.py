@@ -216,21 +216,25 @@ def test_non_cartesian_grid_raises():
         DCTKDE(bw=1).fit(data).evaluate(grid)
 
 
+def _trapezoid(y, x, axis=-1):
+    """Trapezoid rule along xis, independent of the NumPy version."""
+    y = np.moveaxis(np.asarray(y, dtype=float), axis, -1)
+    return np.sum(0.5 * (y[..., 1:] + y[..., :-1]) * np.diff(x), axis=-1)
+
+
 def test_reflection_matches_mirrored_naive():
     data = np.random.default_rng(3).exponential(1.0, 1000)
     grid, y = DCTKDE(bw=0.2, bounds=(0, None)).fit(data).evaluate(2**10)
     assert grid[0] == 0.0
     y_ref = 2 * NaiveKDE("gaussian", bw=0.2).fit(np.concatenate([data, -data])).evaluate(grid)
     ratio = np.max(np.abs(y - y_ref)) / np.max(y_ref)
-    print("reflection max error ratio", ratio)
     assert ratio < 1e-3
 
 
 def test_mass_conserved_bounded_1d():
     data = np.random.default_rng(3).exponential(1.0, 1000)
     grid, y = DCTKDE(bw=0.2, bounds=(0, None)).fit(data).evaluate(2**10)
-    mass = np.trapz(y, grid)
-    print("1D trapezoid mass error", abs(mass - 1))
+    mass = _trapezoid(y, grid)
     assert abs(mass - 1) < 1e-10
 
 
@@ -240,8 +244,7 @@ def test_mass_conserved_bounded_2d():
     assert grid[0, 0] == 0.0 and grid[-1, 1] == 1.0
     z = y.reshape(128, 128)
     xs, ys = np.unique(grid[:, 0]), np.unique(grid[:, 1])
-    mass = np.trapz(np.trapz(z, ys, axis=1), xs)
-    print("2D trapezoid mass error", abs(mass - 1))
+    mass = _trapezoid(_trapezoid(z, ys, axis=1), xs)
     assert abs(mass - 1) < 1e-10
 
 
