@@ -8,9 +8,17 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import scipy.optimize
+from numpy.polynomial.hermite_e import hermeval
 
 from KDEpy import bw_selection
-from KDEpy.bw_selection import _bw_methods, improved_sheather_jones
+from KDEpy.bw_selection import (
+    _bw_methods,
+    _diagonal_bandwidths_2d,
+    _isj2d_coefficients,
+    _psi_hat_2d,
+    improved_sheather_jones,
+)
 
 
 @pytest.fixture(scope="module")
@@ -125,6 +133,45 @@ _SCALE_REASON = (
 def test_isj_scale_equivariant(scale):
     x = np.random.default_rng(0).standard_normal((1000, 1))
     assert improved_sheather_jones(scale * x) == pytest.approx(scale * improved_sheather_jones(x), rel=1e-3)
+
+
+def test_diagonal_bandwidths_match_numerical_amise_minimum():
+    for psi20, psi02, psi11, N in [(3.0, 1.0, 0.5, 1000), (10.0, 0.2, 1.0, 500)]:
+        t1, t2 = _diagonal_bandwidths_2d(psi20, psi02, psi11, N)
+
+        def amise(s):
+            return 1 / (4 * np.pi * N * np.exp(0.5 * (s[0] + s[1]))) + 0.25 * (
+                np.exp(2 * s[0]) * psi20 + 2 * np.exp(s[0] + s[1]) * psi11 + np.exp(2 * s[1]) * psi02
+            )
+
+        s = scipy.optimize.minimize(amise, x0=np.log([t1, t2]) + 0.5, tol=1e-12).x
+        assert np.allclose(np.exp(s), [t1, t2], rtol=1e-4)
+
+
+def _gaussian_derivative(z, var, n):
+    """n-th derivative of the N(0, var) density at z."""
+    s = np.sqrt(var)
+    coef = np.zeros(n + 1)
+    coef[n] = 1.0
+    phi = np.exp(-0.5 * (z / s) ** 2) / (s * np.sqrt(2 * np.pi))
+    return (-1) ** n * s ** (-n) * hermeval(z / s, coef) * phi
+
+
+@pytest.mark.parametrize("i, j", [(2, 0), (1, 1), (0, 2), (3, 0), (2, 1)])
+def test_psi_hat_matches_direct_double_sum(i, j):
+    x = np.random.default_rng(5).standard_normal((200, 2)) * [1.0, 3.0]  # data units
+    t = 2e-3  # unit coordinates
+    b, spans = _isj2d_coefficients(x, None)
+    # Direct double sum in data units, per-axis kernel variance v_a = 2 t spans[a]**2
+    N = len(x)
+    v = 2 * t * spans**2
+    dx1 = x[:, 0][:, None] - x[:, 0][None, :]
+    dx2 = x[:, 1][:, None] - x[:, 1][None, :]
+    terms = _gaussian_derivative(dx1, v[0], 2 * i) * _gaussian_derivative(dx2, v[1], 2 * j)
+    psi_data = (-1) ** (i + j) / N**2 * np.sum(terms)
+    # Unit-coordinate relation: psi_unit = spans[0]**(2i+1) * spans[1]**(2j+1) * psi_data
+    direct = spans[0] ** (2 * i + 1) * spans[1] ** (2 * j + 1) * psi_data
+    assert _psi_hat_2d(b, i, j, t) == pytest.approx(direct, rel=2e-2)
 
 
 if __name__ == "__main__":

@@ -209,6 +209,118 @@ def improved_sheather_jones(data, weights=None):
     return bandwidth
 
 
+def _isj2d_coefficients(data, weights, num_points=256, boundary_rel=0.25):
+    """
+    Cosine-series coefficients of the linearly binned 2D density, mapped to
+    the unit square.
+
+    The density on the unit square is approximated by
+    f(u) = sum_{k1, k2} b[k1, k2] cos(pi k1 u1) cos(pi k2 u2).
+
+    Parameters
+    ----------
+    data: array-like
+        The data points, shape (obs, 2).
+    weights: array-like or None
+        One weight per data point, shape (obs,). Rows with weight <= 0 are
+        dropped before the grid is built.
+    num_points: int
+        Grid points per axis.
+    boundary_rel: float
+        How far the grid extends past the data, relative to the data range.
+
+    Returns
+    -------
+    b
+        Coefficients, shape (num_points, num_points).
+    spans
+        Grid span per axis in data units, shape (2,).
+
+    Examples
+    --------
+    >>> x = np.random.default_rng(0).standard_normal((50, 2))
+    >>> b, spans = _isj2d_coefficients(x, None, num_points=64)
+    >>> b.shape, spans.shape
+    ((64, 64), (2,))
+    >>> bool(np.isclose(b[0, 0], 1.0))  # the density integrates to one
+    True
+    """
+    data = np.asarray(data, dtype=float)
+    if weights is not None:
+        weights = np.asarray(weights, dtype=float)
+        data = data[weights > 0]
+        weights = weights[weights > 0]
+
+    n = num_points
+    grid = autogrid(data, boundary_abs=0, num_points=n, boundary_rel=boundary_rel)
+    spans = grid.max(axis=0) - grid.min(axis=0)
+    masses = linear_binning(data, grid, weights).reshape(n, n)
+
+    # Density in unit coordinates: cell area is (1 / (n - 1))**2
+    dens = masses * (n - 1) ** 2
+
+    # DCT-I convention (as in DCTKDE): end nodes appear once in the even
+    # extension, interior nodes twice, so double the first and last slices
+    dens[[0, -1], :] *= 2
+    dens[:, [0, -1]] *= 2
+    c = fftpack.dct(fftpack.dct(dens, type=1, axis=0), type=1, axis=1)
+
+    # Convert the unnormalized DCT-I output to cosine-series coefficients
+    scale = np.full(n, 1.0 / (n - 1))
+    scale[[0, -1]] = 1.0 / (2 * (n - 1))
+    b = c * scale[:, None] * scale[None, :]
+    return b, spans
+
+
+def _psi_hat_2d(b, i, j, t):
+    r"""
+    Estimate the density functional
+
+    .. math::
+
+        \psi_{ij} = \int (\partial_1^i \partial_2^j f)^2 \, du
+
+    on the unit square from cosine-series coefficients `b`, with every axis
+    smoothed by a Gaussian of variance `t / 2` (so the functional
+    corresponds to a pilot kernel of variance `t`, Botev et al. 2010 eq. 53
+    in spectral form).
+
+    Examples
+    --------
+    >>> b = np.zeros((4, 4))
+    >>> b[0, 0], b[1, 0] = 1.0, 0.5
+    >>> # Only k1 = 1 contributes for i = 1: w_1 * w_0 * 0.25 * pi**2
+    >>> bool(np.isclose(_psi_hat_2d(b, 1, 0, 0.0), 0.125 * np.pi**2))
+    True
+    """
+    n1, n2 = b.shape
+    k1 = np.arange(n1, dtype=float)
+    k2 = np.arange(n2, dtype=float)
+    w1 = np.where(k1 == 0, 1.0, 0.5)
+    w2 = np.where(k2 == 0, 1.0, 0.5)
+    f1 = w1 * (np.pi * k1) ** (2 * i) * np.exp(-(np.pi**2) * k1**2 * t)
+    f2 = w2 * (np.pi * k2) ** (2 * j) * np.exp(-(np.pi**2) * k2**2 * t)
+    return float(np.sum(f1[:, None] * f2[None, :] * b**2))
+
+
+def _diagonal_bandwidths_2d(psi20, psi02, psi11, N):
+    """
+    Squared bandwidths (t1, t2) minimizing the AMISE of a 2D Gaussian KDE
+    with a diagonal bandwidth matrix diag(t1, t2), given the functionals
+    psi20, psi02, psi11 (Botev et al. 2010 Appendix E, Wand and Jones p. 111).
+
+    Examples
+    --------
+    >>> t1, t2 = _diagonal_bandwidths_2d(1.0, 1.0, 0.0, 100)
+    >>> bool(np.isclose(t1, t2))
+    True
+    """
+    root = np.sqrt(psi20 * psi02)
+    t1 = (psi02**0.75 / (4 * np.pi * N * psi20**0.75 * (psi11 + root))) ** (1 / 3)
+    t2 = (psi20**0.75 / (4 * np.pi * N * psi02**0.75 * (psi11 + root))) ** (1 / 3)
+    return t1, t2
+
+
 def scotts_rule(data, weights=None):
     """
     Scotts rule.
