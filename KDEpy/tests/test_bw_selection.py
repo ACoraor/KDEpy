@@ -267,12 +267,19 @@ def test_isj_2d_failure_raises_value_error_without_warnings(data):
                 assert len(record) == 0, [str(w.message) for w in record]
 
 
-if __name__ == "__main__":
-    # --durations=10  <- May be used to show potentially slow tests
-    pytest.main(args=[__file__, "--doctest-modules", "-v", "--durations=15"])
-
-
 def test_isj_marginal_equals_per_column_isj():
     x = np.random.default_rng(9).standard_normal((800, 3))
     expected = [improved_sheather_jones(x[:, [i]]) for i in range(3)]
     assert np.allclose(isj_marginal(x), expected, rtol=0)
+
+
+def test_isj_marginal_constant_column_raises():
+    x = np.random.default_rng(15).standard_normal((100, 3))
+    x[:, 1] = 3.0
+    with pytest.raises(ValueError, match="axis 1"):
+        isj_marginal(x)
+
+
+if __name__ == "__main__":
+    # --durations=10  <- May be used to show potentially slow tests
+    pytest.main(args=[__file__, "--doctest-modules", "-v", "--durations=15"])

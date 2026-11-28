@@ -523,6 +523,9 @@ def isj_marginal(data, weights=None):
     data = np.asarray(data, dtype=float)
     if data.ndim != 2:
         raise ValueError("isj_marginal requires data of shape (obs, dims).")
+    for axis, data_range in enumerate(np.ptp(data, axis=0)):
+        if data_range == 0:
+            raise ValueError("isj_marginal needs a nonzero data range on every axis; axis {} is constant.".format(axis))
     return np.array([improved_sheather_jones(data[:, [i]], weights) for i in range(data.shape[1])])
 
 
