@@ -5,7 +5,7 @@ Module for the DCTKDE.
 """
 
 import numbers
-from typing import Callable, Optional, Sequence, Union
+from typing import Optional, Sequence, Union
 
 import numpy as np
 from scipy import fftpack
@@ -14,14 +14,19 @@ from KDEpy import bw_selection
 from KDEpy.BaseKDE import BaseKDE
 from KDEpy.binning import linear_binning
 from KDEpy.bw_selection import improved_sheather_jones
-from KDEpy.utils import autogrid, cartesian
+from KDEpy.utils import cartesian
 
 # noinspection PyProtectedMember, PyUnresolvedReferences
 from KDEpy._cutils import grid_is_sorted
 
-# The automatic grid extends this many bandwidths beyond the data, so that
-# reflection at the edges of the grid has a negligible effect on the estimate
+# On every axis the automatic grid extends at least this many bandwidths of
+# that axis beyond the data, so that reflection at the edges of the grid has a
+# negligible effect on the estimate
 _AUTOGRID_BW_MULTIPLE = 8
+
+# On every axis the automatic grid also extends at least this fraction of the
+# data range of that axis beyond the data (as in ``KDEpy.utils.autogrid``)
+_AUTOGRID_RANGE_FRACTION = 0.05
 
 # The sampled Gaussian is truncated this many standard deviations from zero.
 # exp(-0.5 * 40**2) = exp(-800) underflows to 0 in double precision, so the
@@ -72,7 +77,7 @@ def _sampled_gaussian_damping(n: int, dx: float, h: float) -> np.ndarray:
 
     # Bound the work for kernels much wider than the grid. By Poisson
     # summation, the DFT (over one period P = 2 (n - 1)) of the folded samples
-    # is sum_l exp(-2 pi^2 s^2 (k / P + l)^2) with s = h / dx. Fo
+    # is sum_l exp(-2 pi^2 s^2 (k / P + l)^2) with s = h / dx. For
     # 1 <= k <= n - 1 we have |k / P + l| >= 1 / P, so with s >= 2 P every
     # factor for k >= 1 is at most about exp(-8 pi^2) ~ 5e-35 relative to the
     # k = 0 factor: zero to machine precision. When this shortcut is not taken,
@@ -152,7 +157,7 @@ def _dctkde_isj(data: np.ndarray, weights: Optional[np.ndarray] = None) -> Union
     """
     Improved Sheather Jones bandwidth selection for the DCTKDE.
 
-    In one dimension this delegates to ``improved_sheather_jones``. Highe
+    In one dimension this delegates to ``improved_sheather_jones``. Higher
     dimensions are not supported yet.
 
     Parameters
@@ -203,7 +208,7 @@ def _apply_bounds_to_grid(grid_points: np.ndarray, bounds: list) -> np.ndarray:
     Move the edges of an equidistant grid onto known support limits.
 
     Every bounded axis is rebuilt as ``linspace(lo, hi, n)`` with the same
-    number of points `n`. A side that is None keeps the current minimum o
+    number of points `n`. A side that is None keeps the current minimum or
     maximum of the axis. A bound of 0 is a real bound.
 
     Parameters
@@ -245,19 +250,26 @@ class DCTKDE(BaseKDE):
 
     The edges of the grid always act as reflecting boundaries: probability
     mass that would leave the grid is reflected back into it. With
-    ``bounds=None`` the automatic grid is padded by 8 bandwidths beyond the
-    data, so that this reflection is negligible. Supplying `bounds` places
+    ``bounds=None`` the automatic grid extends beyond the data on every axis
+    by 8 bandwidths of that axis (or 5% of the data range of that axis, if
+    larger), so that this reflection is negligible. Supplying `bounds` places
     the edges of the grid exactly on known support limits of the data, so that
     reflection implements the boundary and the estimate does not leak mass
     outside of them. When evaluating on your own grid, each bounded axis must
     start and end at its bounds.
 
-    Only the Gaussian kernel is available. The bandwidth is constant, but may
-    differ between axes.
+    Automatic grids follow KDEpy's convention of about 1024 points in total
+    (for example 1024 points in 1D, 32 x 32 in 2D and 10 x 10 x 10 in 3D).
+    Pass a tuple with the number of points per axis for finer grids. With a
+    bound far from the data, the automatic grid spans from the bound to the
+    data, so its resolution is spread over that whole range.
+
+    Only the Gaussian kernel is available; other kernels raise a ValueError.
+    The bandwidth is constant, but may differ between axes.
 
     Parameters
     ----------
-    kernel : st
+    kernel : str
         Kernel function. Only ``'gaussian'`` is available.
     bw : float, str or array-like
         Bandwidth or bandwidth selection method. If a float is passed, it
@@ -297,7 +309,7 @@ class DCTKDE(BaseKDE):
 
     def __init__(
         self,
-        kernel: Union[str, Callable] = "gaussian",
+        kernel: str = "gaussian",
         bw: Union[float, str, Sequence] = 1,
         bounds: Optional[Union[tuple, Sequence]] = None,
     ):
@@ -368,7 +380,7 @@ class DCTKDE(BaseKDE):
         if isinstance(bounds, str) or not isinstance(bounds, (tuple, list, np.ndarray)):
             raise ValueError("bounds must be None or a sequence.")
         if dims == 1:
-            # Either a pair (lo, hi), or a list holding a single pai
+            # Either a pair (lo, hi), or a list holding a single pair
             if len(bounds) == 1:
                 return [_normalize_axis_bounds(bounds[0], 0)]
             return [_normalize_axis_bounds(bounds, 0)]
@@ -408,13 +420,19 @@ class DCTKDE(BaseKDE):
         # Sets self.grid_points and self._user_supplied_grid
         super().evaluate(grid_points)
         dims = self.grid_points.shape[1]
+        if dims != self.data.shape[1]:
+            raise ValueError(
+                "The grid has {} columns, but the data has {} dimensions.".format(dims, self.data.shape[1])
+            )
 
         if not self._user_supplied_grid:
-            # Rebuild the automatic grid with more padding, so that reflection
-            # at the edges of the grid is negligible
+            # Rebuild the automatic grid with per-axis padding, so that
+            # reflection at the edges of the grid is negligible on every axis
             num_points = [len(np.unique(self.grid_points[:, i])) for i in range(dims)]
-            self.grid_points = autogrid(
-                self.data, boundary_abs=_AUTOGRID_BW_MULTIPLE * np.max(self._bw_vec), num_points=num_points
+            minimums, maximums = self.data.min(axis=0), self.data.max(axis=0)
+            pads = np.maximum(_AUTOGRID_RANGE_FRACTION * (maximums - minimums), _AUTOGRID_BW_MULTIPLE * self._bw_vec)
+            self.grid_points = cartesian(
+                [np.linspace(lo - pad, hi + pad, num) for lo, hi, pad, num in zip(minimums, maximums, pads, num_points)]
             )
             # Bounded sides sit exactly at the bound, open sides keep their padding
             self.grid_points = _apply_bounds_to_grid(self.grid_points, self._bounds)

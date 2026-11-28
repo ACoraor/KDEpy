@@ -169,6 +169,32 @@ def test_auto_grid_padded_for_negligible_reflection():
     assert grid[0] <= -8.0 and grid[-1] >= 8.0
 
 
+def test_auto_grid_padded_per_axis_for_anisotropic_bw():
+    data = np.random.default_rng(6).normal(0, [1, 1000], (500, 2))
+    bw = np.array([0.2, 200.0])
+    grid, y = DCTKDE(bw=bw).fit(data).evaluate((128, 128))
+    # Each axis is padded by its own bandwidth, not by the largest one
+    assert grid[:, 0].min() == pytest.approx(data[:, 0].min() - 8 * 0.2)
+    assert grid[:, 1].min() == pytest.approx(data[:, 1].min() - 8 * 200.0)
+    y_ref = _exact_product_gaussian(data, None, grid, bw)
+    assert _rms(y, y_ref) < 1e-3 * np.max(y_ref)
+
+
+def test_auto_grid_padding_at_least_fraction_of_range():
+    data = np.random.default_rng(7).uniform(0, 100, 200)
+    grid, _ = DCTKDE(bw=0.1).fit(data).evaluate(64)
+    assert np.isclose(grid[0], data.min() - 0.05 * np.ptp(data))
+    assert np.isclose(grid[-1], data.max() + 0.05 * np.ptp(data))
+
+
+@pytest.mark.parametrize("data_dims, grid_dims", [(1, 2), (2, 1), (2, 3)])
+def test_grid_columns_must_match_data_dims(data_dims, grid_dims):
+    data = np.random.default_rng(8).standard_normal((50, data_dims))
+    grid = autogrid(np.zeros((1, grid_dims)), 5.0, 8)
+    with pytest.raises(ValueError, match="columns"):
+        DCTKDE(bw=1).fit(data).evaluate(grid)
+
+
 def test_unsorted_or_non_equidistant_grid_raises():
     data = np.random.randn(50)
     with pytest.raises(ValueError):
@@ -200,7 +226,7 @@ def test_flat_damping_shortcut_matches_folding_at_threshold(n, dx):
     unit = np.zeros(n)
     unit[0] = 1.0
     threshold = _FLAT_KERNEL_PERIODS * 2 * (n - 1) * dx
-    # Just below the threshold the folding is used, and already gives the unit vecto
+    # Just below the threshold the folding is used, and already gives the unit vector
     below = _sampled_gaussian_damping(n, dx, threshold * (1 - 1e-9))
     assert np.allclose(below, unit, rtol=0, atol=1e-13)
     # At and above the threshold the shortcut returns it exactly
@@ -217,7 +243,7 @@ def test_non_cartesian_grid_raises():
 
 
 def _trapezoid(y, x, axis=-1):
-    """Trapezoid rule along xis, independent of the NumPy version."""
+    """Trapezoid rule along axis, independent of the NumPy version."""
     y = np.moveaxis(np.asarray(y, dtype=float), axis, -1)
     return np.sum(0.5 * (y[..., 1:] + y[..., :-1]) * np.diff(x), axis=-1)
 
