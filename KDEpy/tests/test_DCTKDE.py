@@ -15,7 +15,7 @@ import KDEpy
 from KDEpy.DCTKDE import DCTKDE, _FLAT_KERNEL_PERIODS, _sampled_gaussian_damping
 from KDEpy.FFTKDE import FFTKDE
 from KDEpy.NaiveKDE import NaiveKDE
-from KDEpy.bw_selection import improved_sheather_jones
+from KDEpy.bw_selection import improved_sheather_jones, improved_sheather_jones_2d
 from KDEpy.utils import autogrid
 
 
@@ -81,6 +81,11 @@ def test_all_zero_weights_raise():
 def test_isj_string_matches_existing_1d_selector():
     x = np.random.default_rng(1).standard_normal(500)
     assert DCTKDE(bw="ISJ").fit(x)._bw_vec[0] == improved_sheather_jones(x.reshape(-1, 1))
+
+
+def test_dctkde_isj_2d_uses_selector():
+    x = np.random.default_rng(8).standard_normal((500, 2))
+    assert np.allclose(DCTKDE(bw="ISJ").fit(x)._bw_vec, improved_sheather_jones_2d(x))
 
 
 def test_exported():

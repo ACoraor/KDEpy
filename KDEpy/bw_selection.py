@@ -280,10 +280,9 @@ def _psi_hat_2d(b, i, j, t):
 
         \psi_{ij} = \int (\partial_1^i \partial_2^j f)^2 \, du
 
-    on the unit square from cosine-series coefficients `b`, with every axis
-    smoothed by a Gaussian of variance `t / 2` (so the functional
-    corresponds to a pilot kernel of variance `t`, Botev et al. 2010 eq. 53
-    in spectral form).
+    on the unit square from cosine-series coefficients `b`, with each axis
+    smoothed by a Gaussian of variance `t`; equivalently the eq. 53 double
+    sum (Botev et al. 2010) with kernel variance `2 t`, in spectral form.
 
     Examples
     --------
@@ -319,6 +318,172 @@ def _diagonal_bandwidths_2d(psi20, psi02, psi11, N):
     t1 = (psi02**0.75 / (4 * np.pi * N * psi20**0.75 * (psi11 + root))) ** (1 / 3)
     t2 = (psi20**0.75 / (4 * np.pi * N * psi02**0.75 * (psi11 + root))) ** (1 / 3)
     return t1, t2
+
+
+def _q_2d(j):
+    """The constant q(j) of Botev et al. (2010) eq. 54: (-1)**j (2j - 1)!! / sqrt(2 pi)."""
+    return (-1) ** j * np.prod(np.arange(1, 2 * j, 2, dtype=float)) / np.sqrt(2 * np.pi)
+
+
+def _stage_bandwidth_2d(i, j, N, psi_a, psi_b):
+    r"""
+    Squared pilot bandwidth for estimating psi_{i,j}, Botev et al. (2010)
+    eq. 57, with `psi_a` = psi_{i+1,j} and `psi_b` = psi_{i,j+1}:
+
+    .. math::
+
+        t_{ij} = \left( \frac{1 + 2^{-i-j-1}}{3}
+                 \frac{2 |q(i) q(j)|}{N (\psi_{i+1,j} + \psi_{i,j+1})}
+                 \right)^{1 / (2 + i + j)}
+
+    The paper prints -2 q(i) q(j), which is negative whenever i + j is even
+    because its psi are nonnegative. Equating the bias terms of the
+    estimators in eq. 54 and eq. 55 with opposite signs gives the magnitude
+    form used here.
+
+    Examples
+    --------
+    >>> # i = j = 0: q(0)**2 = 1 / (2 pi), constant (1 + 1/2) / 3 = 1/2
+    >>> t = _stage_bandwidth_2d(0, 0, 100, 1.0, 1.0)
+    >>> bool(np.isclose(t, (0.5 * 2 / (2 * np.pi) / 200) ** 0.5))
+    True
+    """
+    const = (1 + 2.0 ** (-i - j - 1)) / 3
+    return (const * 2 * abs(_q_2d(i) * _q_2d(j)) / (N * (psi_a + psi_b))) ** (1 / (2 + i + j))
+
+
+def _gamma_2d(t, N, b, k=5):
+    """
+    The function gamma(t) of Botev et al. (2010) Appendix E, steps 1-5.
+
+    All psi with i + j = k are estimated at squared bandwidth `t` (unit
+    coordinates), then eq. 57 steps down one order at a time to i + j = 2.
+
+    Returns
+    -------
+    gamma_t, psi20, psi02, psi11
+        gamma(t) = (2 pi N (psi02 + psi20 + 2 psi11))**(-1/3), and the final
+        i + j = 2 estimates from inside the recursion.
+
+    Examples
+    --------
+    >>> b, _ = _isj2d_coefficients(np.random.default_rng(0).standard_normal((200, 2)), None, num_points=64)
+    >>> gamma_t, psi20, psi02, psi11 = _gamma_2d(1e-3, 200, b)
+    >>> bool(gamma_t > 0 and min(psi20, psi02, psi11) > 0)
+    True
+    """
+    psi = {(i, k - i): _psi_hat_2d(b, i, k - i, t) for i in range(k + 1)}
+    for order in range(k - 1, 1, -1):
+        psi = {
+            (i, order - i): _psi_hat_2d(
+                b,
+                i,
+                order - i,
+                _stage_bandwidth_2d(i, order - i, N, psi[(i + 1, order - i)], psi[(i, order - i + 1)]),
+            )
+            for i in range(order + 1)
+        }
+    psi20, psi02, psi11 = psi[(2, 0)], psi[(0, 2)], psi[(1, 1)]
+    gamma_t = (2 * np.pi * N * (psi02 + psi20 + 2 * psi11)) ** (-1 / 3)
+    return gamma_t, psi20, psi02, psi11
+
+
+def _fixed_point_2d(t, N, b, k):
+    """
+    The 2D fixed-point equation t - gamma(t) of Botev et al. (2010) Appendix E.
+
+    Examples
+    --------
+    >>> b, _ = _isj2d_coefficients(np.random.default_rng(0).standard_normal((200, 2)), None, num_points=64)
+    >>> bool(_fixed_point_2d(0.0, 200, b, 5) < 0)
+    True
+    """
+    return t - _gamma_2d(t, N, b, k)[0]
+
+
+def _isj_2d_from_coefficients(b, spans, N, k=5):
+    """
+    Solve t = gamma(t), then apply the closed-form diagonal step of Botev et
+    al. (2010) Appendix E to the final i + j = 2 functionals.
+
+    The fixed point of gamma is not guaranteed to be unique; `_root`
+    returns the first root it brackets starting from t = 0.
+
+    Parameters
+    ----------
+    b: np.ndarray
+        Cosine-series coefficients from `_isj2d_coefficients`.
+    spans: np.ndarray
+        Grid span per axis in data units, shape (2,).
+    N: int
+        Effective number of data points.
+    k: int
+        Highest order i + j of the recursion (k >= 3).
+
+    Returns
+    -------
+    np.ndarray
+        Bandwidths (standard deviations) per axis in data units, shape (2,).
+
+    Examples
+    --------
+    >>> x = np.random.default_rng(0).standard_normal((500, 2))
+    >>> b, spans = _isj2d_coefficients(x, None)
+    >>> h = _isj_2d_from_coefficients(b, spans, 500)
+    >>> h.shape, bool(np.all(h > 0))
+    ((2,), True)
+    """
+    t_star = _root(_fixed_point_2d, N, args=(N, b, k))
+    _, psi20, psi02, psi11 = _gamma_2d(t_star, N, b, k)
+    t1, t2 = _diagonal_bandwidths_2d(psi20, psi02, psi11, N)
+    return np.sqrt([t1, t2]) * np.asarray(spans, dtype=float)
+
+
+def improved_sheather_jones_2d(data, weights=None):
+    """
+    Two-dimensional Improved Sheather Jones bandwidth selection with a
+    diagonal bandwidth matrix, from Botev et al. (2010) Appendix E: an
+    isotropic fixed point t = gamma(t), followed by a closed-form diagonal
+    step.
+
+    Parameters
+    ----------
+    data: array-like
+        The data points, shape (obs, 2).
+    weights: array-like, optional
+        One weight per data point, shape (obs,). Rows with weight <= 0 are
+        ignored. Weights act like resampling: the effective number of points
+        is the number of distinct rows with positive weight.
+
+    Returns
+    -------
+    np.ndarray
+        Bandwidths (standard deviations) per axis in data units, shape (2,).
+
+    Examples
+    --------
+    >>> x = np.random.default_rng(0).normal(0, [1.0, 3.0], size=(1000, 2))
+    >>> h = improved_sheather_jones_2d(x)
+    >>> bool(h[1] > h[0] > 0)
+    True
+    """
+    data = np.asarray(data, dtype=float)
+    if data.ndim != 2 or data.shape[1] != 2:
+        raise ValueError("improved_sheather_jones_2d requires 2D data of shape (obs, 2).")
+
+    if weights is not None:
+        weights = np.asarray(weights, dtype=float)
+        data = data[weights > 0]
+        weights = weights[weights > 0]
+
+    N = len(np.unique(data, axis=0))
+    if N < 2:
+        raise ValueError("2D ISJ needs at least 2 distinct data points with positive weight.")
+    if np.any(np.ptp(data, axis=0) == 0):
+        raise ValueError("2D ISJ needs a nonzero data range on every axis.")
+
+    b, spans = _isj2d_coefficients(data, weights)
+    return _isj_2d_from_coefficients(b, spans, N)
 
 
 def scotts_rule(data, weights=None):

@@ -13,7 +13,7 @@ from scipy import fftpack
 from KDEpy import bw_selection
 from KDEpy.BaseKDE import BaseKDE
 from KDEpy.binning import linear_binning
-from KDEpy.bw_selection import improved_sheather_jones
+from KDEpy.bw_selection import improved_sheather_jones, improved_sheather_jones_2d
 from KDEpy.utils import cartesian
 
 # noinspection PyProtectedMember, PyUnresolvedReferences
@@ -157,8 +157,9 @@ def _dctkde_isj(data: np.ndarray, weights: Optional[np.ndarray] = None) -> Union
     """
     Improved Sheather Jones bandwidth selection for the DCTKDE.
 
-    In one dimension this delegates to ``improved_sheather_jones``. Higher
-    dimensions are not supported yet.
+    In one dimension this delegates to ``improved_sheather_jones``, in two
+    dimensions to ``improved_sheather_jones_2d`` (one bandwidth per axis).
+    Higher dimensions are not supported.
 
     Parameters
     ----------
@@ -180,7 +181,9 @@ def _dctkde_isj(data: np.ndarray, weights: Optional[np.ndarray] = None) -> Union
     data = np.asarray(data)
     if data.ndim == 2 and data.shape[1] == 1:
         return improved_sheather_jones(data, weights)
-    raise ValueError("ISJ bandwidth selection in DCTKDE is only available for one-dimensional data.")
+    if data.ndim == 2 and data.shape[1] == 2:
+        return improved_sheather_jones_2d(data, weights)
+    raise ValueError("ISJ bandwidth selection in DCTKDE is only available for one- and two-dimensional data.")
 
 
 def _normalize_axis_bounds(spec, axis: int) -> tuple:
