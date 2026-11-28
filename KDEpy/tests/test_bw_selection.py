@@ -81,8 +81,11 @@ def test_root_raises_when_brentq_converges_to_nonpositive_root(monkeypatch):
 
 
 def _isj_or_error(data):
+    # Degenerate inputs (e.g. zero range) make `_fixed_point` divide by zero
+    # before ISJ raises; silence those floating-point warnings here.
     try:
-        return improved_sheather_jones(data.reshape(-1, 1))
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            return improved_sheather_jones(data.reshape(-1, 1))
     except ValueError as err:
         return err
 
@@ -106,7 +109,10 @@ def test_isj_returns_positive_or_raises_on_hard_inputs(data):
     assert isinstance(result, ValueError) or (np.isfinite(result) and result > 0)
 
 
-_SCALE_REASON = "ISJ is not scale equivariant: autogrid uses an absolute boundary_abs=6 (known limitation)"
+_SCALE_REASON = (
+    "ISJ is not scale equivariant: bandwidth = sqrt(t_star) * R uses the data range R, but t_star is in "
+    "units of the grid span R + 2*max(0.5R, 6); the absolute padding makes span/R scale-dependent"
+)
 
 
 @pytest.mark.parametrize(
