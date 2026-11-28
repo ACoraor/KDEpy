@@ -23,3 +23,9 @@ FFTKDE
 
 .. autoclass:: KDEpy.FFTKDE.FFTKDE
    :members:
+
+DCTKDE
+------
+
+.. autoclass:: KDEpy.DCTKDE.DCTKDE
+   :members:
