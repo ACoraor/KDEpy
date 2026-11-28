@@ -200,7 +200,7 @@ def test_flat_damping_shortcut_matches_folding_at_threshold(n, dx):
     unit = np.zeros(n)
     unit[0] = 1.0
     threshold = _FLAT_KERNEL_PERIODS * 2 * (n - 1) * dx
-    # Just below the threshold the folding is used, and already gives the unit vector
+    # Just below the threshold the folding is used, and already gives the unit vecto
     below = _sampled_gaussian_damping(n, dx, threshold * (1 - 1e-9))
     assert np.allclose(below, unit, rtol=0, atol=1e-13)
     # At and above the threshold the shortcut returns it exactly
@@ -214,3 +214,58 @@ def test_non_cartesian_grid_raises():
     grid = autogrid(data, 4.0, (16, 16))[:-1]
     with pytest.raises(ValueError):
         DCTKDE(bw=1).fit(data).evaluate(grid)
+
+
+def test_reflection_matches_mirrored_naive():
+    data = np.random.default_rng(3).exponential(1.0, 1000)
+    grid, y = DCTKDE(bw=0.2, bounds=(0, None)).fit(data).evaluate(2**10)
+    assert grid[0] == 0.0
+    y_ref = 2 * NaiveKDE("gaussian", bw=0.2).fit(np.concatenate([data, -data])).evaluate(grid)
+    ratio = np.max(np.abs(y - y_ref)) / np.max(y_ref)
+    print("reflection max error ratio", ratio)
+    assert ratio < 1e-3
+
+
+def test_mass_conserved_bounded_1d():
+    data = np.random.default_rng(3).exponential(1.0, 1000)
+    grid, y = DCTKDE(bw=0.2, bounds=(0, None)).fit(data).evaluate(2**10)
+    mass = np.trapz(y, grid)
+    print("1D trapezoid mass error", abs(mass - 1))
+    assert abs(mass - 1) < 1e-10
+
+
+def test_mass_conserved_bounded_2d():
+    data = np.random.default_rng(4).beta(2, 5, size=(2000, 2))
+    grid, y = DCTKDE(bw=0.05, bounds=[(0, 1), (0, 1)]).fit(data).evaluate((128, 128))
+    assert grid[0, 0] == 0.0 and grid[-1, 1] == 1.0
+    z = y.reshape(128, 128)
+    xs, ys = np.unique(grid[:, 0]), np.unique(grid[:, 1])
+    mass = np.trapz(np.trapz(z, ys, axis=1), xs)
+    print("2D trapezoid mass error", abs(mass - 1))
+    assert abs(mass - 1) < 1e-10
+
+
+def test_zero_bound_is_a_bound_and_open_side_is_padded():
+    data = np.random.default_rng(5).uniform(0.5, 2, 100)
+    grid, _ = DCTKDE(bw=0.1, bounds=(0, None)).fit(data).evaluate(64)
+    assert grid[0] == 0.0
+    assert np.isclose(grid[-1], data.max() + 8 * 0.1)
+
+
+def test_apply_bounds_to_grid_cartesian_order():
+    from KDEpy.DCTKDE import _apply_bounds_to_grid
+    from KDEpy.utils import cartesian
+
+    grid = cartesian([np.linspace(0.2, 0.8, 4), np.linspace(-3, 3, 5)])
+    out = _apply_bounds_to_grid(grid, [(0, 1), (None, None)])
+    expected = cartesian([np.linspace(0, 1, 4), np.linspace(-3, 3, 5)])
+    assert np.array_equal(out, expected)
+
+
+def test_user_grid_must_end_at_bounds():
+    data = np.random.rand(100)
+    with pytest.raises(ValueError):
+        DCTKDE(bw=0.1, bounds=(0, 1)).fit(data).evaluate(np.linspace(-0.5, 1.5, 256))
+    # A grid ending exactly at the bounds is accepted
+    y = DCTKDE(bw=0.1, bounds=(0, 1)).fit(data).evaluate(np.linspace(0, 1, 256))
+    assert y.shape == (256,)

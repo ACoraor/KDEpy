@@ -72,7 +72,7 @@ def _sampled_gaussian_damping(n: int, dx: float, h: float) -> np.ndarray:
 
     # Bound the work for kernels much wider than the grid. By Poisson
     # summation, the DFT (over one period P = 2 (n - 1)) of the folded samples
-    # is sum_l exp(-2 pi^2 s^2 (k / P + l)^2) with s = h / dx. For
+    # is sum_l exp(-2 pi^2 s^2 (k / P + l)^2) with s = h / dx. Fo
     # 1 <= k <= n - 1 we have |k / P + l| >= 1 / P, so with s >= 2 P every
     # factor for k >= 1 is at most about exp(-8 pi^2) ~ 5e-35 relative to the
     # k = 0 factor: zero to machine precision. When this shortcut is not taken,
@@ -152,7 +152,7 @@ def _dctkde_isj(data: np.ndarray, weights: Optional[np.ndarray] = None) -> Union
     """
     Improved Sheather Jones bandwidth selection for the DCTKDE.
 
-    In one dimension this delegates to ``improved_sheather_jones``. Higher
+    In one dimension this delegates to ``improved_sheather_jones``. Highe
     dimensions are not supported yet.
 
     Parameters
@@ -198,6 +198,42 @@ def _normalize_axis_bounds(spec, axis: int) -> tuple:
     return (lo, hi)
 
 
+def _apply_bounds_to_grid(grid_points: np.ndarray, bounds: list) -> np.ndarray:
+    """
+    Move the edges of an equidistant grid onto known support limits.
+
+    Every bounded axis is rebuilt as ``linspace(lo, hi, n)`` with the same
+    number of points `n`. A side that is None keeps the current minimum o
+    maximum of the axis. A bound of 0 is a real bound.
+
+    Parameters
+    ----------
+    grid_points: array-like
+        Grid of shape (obs, dims), the sorted cartesian product of its axes.
+    bounds: list
+        One pair (lo, hi) per axis, with None for open sides.
+
+    Returns
+    -------
+    grid
+        Grid of shape (obs, dims) in the order of ``cartesian``.
+
+    Examples
+    --------
+    >>> grid = np.linspace(0.2, 0.8, 4).reshape(-1, 1)
+    >>> _apply_bounds_to_grid(grid, [(0, 1)]).ravel().round(3).tolist()
+    [0.0, 0.333, 0.667, 1.0]
+    """
+    grid_points = np.asarray(grid_points, dtype=float)
+    axes = []
+    for i, (lo, hi) in enumerate(bounds):
+        coords = np.unique(grid_points[:, i])
+        lo = coords[0] if lo is None else lo
+        hi = coords[-1] if hi is None else hi
+        axes.append(np.linspace(lo, hi, len(coords)))
+    return cartesian(axes)
+
+
 class DCTKDE(BaseKDE):
     r"""
     This class implements a DCT (discrete cosine transform) based computation
@@ -207,17 +243,21 @@ class DCTKDE(BaseKDE):
     multiplication with the Gaussian kernel in the frequency domain and
     transformed back.
 
-    The edges of the grid act as reflecting boundaries: probability mass that
-    would leave the grid is reflected back into it. Supplying `bounds` places
-    the edges of the grid on known support limits of the data, so that the
-    estimate does not leak mass outside of them.
+    The edges of the grid always act as reflecting boundaries: probability
+    mass that would leave the grid is reflected back into it. With
+    ``bounds=None`` the automatic grid is padded by 8 bandwidths beyond the
+    data, so that this reflection is negligible. Supplying `bounds` places
+    the edges of the grid exactly on known support limits of the data, so that
+    reflection implements the boundary and the estimate does not leak mass
+    outside of them. When evaluating on your own grid, each bounded axis must
+    start and end at its bounds.
 
     Only the Gaussian kernel is available. The bandwidth is constant, but may
     differ between axes.
 
     Parameters
     ----------
-    kernel : str
+    kernel : st
         Kernel function. Only ``'gaussian'`` is available.
     bw : float, str or array-like
         Bandwidth or bandwidth selection method. If a float is passed, it
@@ -328,7 +368,7 @@ class DCTKDE(BaseKDE):
         if isinstance(bounds, str) or not isinstance(bounds, (tuple, list, np.ndarray)):
             raise ValueError("bounds must be None or a sequence.")
         if dims == 1:
-            # Either a pair (lo, hi), or a list holding a single pair
+            # Either a pair (lo, hi), or a list holding a single pai
             if len(bounds) == 1:
                 return [_normalize_axis_bounds(bounds[0], 0)]
             return [_normalize_axis_bounds(bounds, 0)]
@@ -376,6 +416,15 @@ class DCTKDE(BaseKDE):
             self.grid_points = autogrid(
                 self.data, boundary_abs=_AUTOGRID_BW_MULTIPLE * np.max(self._bw_vec), num_points=num_points
             )
+            # Bounded sides sit exactly at the bound, open sides keep their padding
+            self.grid_points = _apply_bounds_to_grid(self.grid_points, self._bounds)
+        else:
+            for i, (lo, hi) in enumerate(self._bounds):
+                column = self.grid_points[:, i]
+                if lo is not None and not np.isclose(column.min(), lo):
+                    raise ValueError("The grid on axis {} must start at the lower bound.".format(i))
+                if hi is not None and not np.isclose(column.max(), hi):
+                    raise ValueError("The grid on axis {} must end at the upper bound.".format(i))
 
         if not grid_is_sorted(self.grid_points):
             raise ValueError("The grid must be sorted.")
