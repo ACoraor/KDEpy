@@ -109,7 +109,10 @@ def _root(function, N, args):
         try:
             # Other viable solvers include: [brentq, brenth, ridder, bisect]
             x, res = brentq(function, 0, tol, args=args, full_output=True, disp=False)
-            found = 1 if res.converged else 0
+            if not res.converged:
+                # Treat like a failed bracket: widen the interval and retry
+                raise ValueError("brentq did not converge")
+            found = 1
         except ValueError:
             x = 0
             tol *= 2.0
