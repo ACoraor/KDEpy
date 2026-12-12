@@ -299,6 +299,15 @@ def test_isj_no_positive_weight_raises(data, weights):
         improved_sheather_jones(data, weights)
 
 
+def test_isj_marginal_constant_among_positive_weights_raises():
+    x = np.random.default_rng(1).standard_normal((50, 2))
+    x[1:, 1] = 2.0  # axis 1 is constant except for row 0, which has zero weight
+    weights = np.ones(50)
+    weights[0] = 0.0
+    with pytest.raises(ValueError, match="axis 1"):
+        isj_marginal(x, weights)
+
+
 if __name__ == "__main__":
     # --durations=10  <- May be used to show potentially slow tests
     pytest.main(args=[__file__, "--doctest-modules", "-v", "--durations=15"])
